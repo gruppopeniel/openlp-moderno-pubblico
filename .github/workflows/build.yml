@@ -1,5 +1,6 @@
 # Builds OpenLP for macOS and Windows on the computers of GitHub, and starts the finished program to check its parts.
-# Only started by hand or by a tag of a version. The results stay for some days in the page of the run.
+# Only started by hand or by a tag of a version. The results stay for some days in the page of the run,
+# and the installers in the page of the releases.
 name: build
 on:
   workflow_dispatch:
@@ -99,3 +100,40 @@ jobs:
       - run: python scripts/bundle_app.py --no-archive
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*-Setup.exe, retention-days: 7, compression-level: 0}
+  release:
+    # Everybody can download from the page of the releases, while the page of a run needs an account
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env: {GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}'}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: windows, path: files}
+      - name: Publish the installers
+        run: |
+          cat app.apk.* > files/OpenLP-Android.apk
+          (cd files && sha256sum * > SHA256.txt && cat SHA256.txt)
+          gh release create "$SETUPTOOLS_SCM_PRETEND_VERSION" files/* --prerelease --target "$GITHUB_SHA" \
+            --title "OpenLP $SETUPTOOLS_SCM_PRETEND_VERSION (unofficial)" --notes-file RELEASE.md
+  release-macos:
+    needs: [macos, release]
+    # One of the two systems is better than none
+    if: always() && needs.release.result == 'success' && needs.macos.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env: {GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}'}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {pattern: 'macos-*', path: files}
+      - name: Add the disk images which were built and checked
+        run: |
+          for system in files/*; do
+            for image in "$system"/*.dmg; do
+              if [ -f "$image" ]; then gh release upload "$SETUPTOOLS_SCM_PRETEND_VERSION" "$image" --clobber; fi
+            done
+          done
