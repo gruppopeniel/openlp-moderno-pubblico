@@ -95,9 +95,12 @@ jobs:
           cat app.apk.* > openlp/core/api/pages/openlp-presenter.apk
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
-      - run: python -m pip install ".[bundle,ocr,speech,ndi,screen-sharing,translation]"
+      - run: python -m pip install ".[bundle,ocr,speech,ndi,screen-sharing,translation,spellcheck,sword-bibles,mysql]"
       - run: choco install innosetup --no-progress -y
       - run: python scripts/bundle_app.py --no-archive
+      - name: Check the parts without which OpenLP starts, but can do less
+        shell: bash
+        run: for part in enchant pysword pymysql; do test -d "dist/OpenLP/_internal/$part" || { echo "$part is missing"; exit 1; }; done
       - uses: actions/upload-artifact@v4
         with: {name: windows, path: dist/*-Setup.exe, retention-days: 7, compression-level: 0}
   release:
@@ -116,6 +119,10 @@ jobs:
         run: |
           cat app.apk.* > files/OpenLP-Android.apk
           (cd files && sha256sum * > SHA256.txt && cat SHA256.txt)
+          if gh release view "$SETUPTOOLS_SCM_PRETEND_VERSION" > /dev/null 2>&1; then
+            gh release upload "$SETUPTOOLS_SCM_PRETEND_VERSION" files/* --clobber
+            exit
+          fi
           gh release create "$SETUPTOOLS_SCM_PRETEND_VERSION" files/* --prerelease --target "$GITHUB_SHA" \
             --title "OpenLP $SETUPTOOLS_SCM_PRETEND_VERSION (unofficial)" --notes-file RELEASE.md
   release-macos:
