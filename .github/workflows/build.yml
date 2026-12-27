@@ -1,0 +1,101 @@
+# Builds OpenLP for macOS and Windows on the computers of GitHub, and starts the finished program to check its parts.
+# Only started by hand or by a tag of a version. The results stay for some days in the page of the run.
+name: build
+on:
+  workflow_dispatch:
+    inputs:
+      systems:
+        description: 'What to build'
+        type: choice
+        options: [all, macos, windows]
+        default: all
+      version:
+        description: 'Version, for example 4.0a9'
+        required: true
+permissions:
+  contents: read
+env:
+  # The archive of the sources does not contain the tags of git
+  SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
+jobs:
+  macos:
+    if: inputs.systems != 'windows'
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple M1 or later, and Intel
+        system: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the sources, which are uploaded as archives
+        shell: bash
+        run: |
+          tar xf source.tar.xz
+          cat app.apk.* > openlp/core/api/pages/openlp-presenter.apk
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: bash scripts/build_mac.command
+      - name: Check the disk image
+        run: |
+          image=$(ls dist/*.dmg)
+          hdiutil verify "$image"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" "$image"
+          codesign --verify --deep "$RUNNER_TEMP/image/OpenLP.app"
+          "$RUNNER_TEMP/image/OpenLP.app/Contents/MacOS/OpenLP" --check-components "$RUNNER_TEMP/report.json"
+          cat "$RUNNER_TEMP/report.json"
+          python3 -c "import json, sys; bad = {k: v for k, v in json.load(open(sys.argv[1])).items() if v}; sys.exit(str(bad) if bad else 0)" "$RUNNER_TEMP/report.json"
+          # Start it as a user does, with the check for updates, which a new day begins with
+          mkdir -p "$RUNNER_TEMP/start/Data"
+          printf '[core]\nhas%%20run%%20wizard=true\napplication%%20version=%s\nlast%%20version%%20test=2020-01-01\n[settings]\nversion=4\n' "$SETUPTOOLS_SCM_PRETEND_VERSION" > "$RUNNER_TEMP/start/Data/OpenLP.ini"
+          for plugin in songs bibles images media custom presentations; do printf '[%s]\nstatus=1\n' $plugin >> "$RUNNER_TEMP/start/Data/OpenLP.ini"; done
+          "$RUNNER_TEMP/image/OpenLP.app/Contents/MacOS/OpenLP" -p -P "$RUNNER_TEMP/start" -l info > "$RUNNER_TEMP/start/output.txt" 2>&1 &
+          program=$!
+          # Some of these computers are slow. When the check for updates is done, wait for what else can happen.
+          for i in $(seq 60); do
+            sleep 5
+            if grep -q "last%20version%20test=$(date +%Y-)" "$RUNNER_TEMP/start/Data/OpenLP.ini"; then break; fi
+          done
+          if ! grep -q "last%20version%20test=$(date +%Y-)" "$RUNNER_TEMP/start/Data/OpenLP.ini"; then
+            tail -n 5 "$RUNNER_TEMP/start/Other/openlp.log"
+            sample $program 2 -file "$RUNNER_TEMP/start/sample.txt" > /dev/null 2>&1 || true
+            grep -m 1 -A 60 "Call graph" "$RUNNER_TEMP/start/sample.txt" || true
+          fi
+          echo "The check for updates was done after about $((i * 5)) seconds"
+          sleep 30
+          screencapture -x "$RUNNER_TEMP/start/screen.png" || true
+          kill -0 $program
+          kill $program || true
+          sleep 5
+          kill -9 $program 2>/dev/null || true
+          hdiutil detach -force "$RUNNER_TEMP/image" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: 'start-${{ matrix.system }}', path: '${{ runner.temp }}/start', retention-days: 7}
+      - name: Check the start
+        run: |
+          log="$RUNNER_TEMP/start/Other/openlp.log"
+          grep -E 'initialising plugins|version%20test' "$log" "$RUNNER_TEMP/start/Data/OpenLP.ini"
+          if grep -B 3 -A 30 -E 'Traceback|CRITICAL' "$log" "$RUNNER_TEMP/start/output.txt"; then exit 1; fi
+          grep -q "last%20version%20test=$(date +%Y-)" "$RUNNER_TEMP/start/Data/OpenLP.ini"
+      - uses: actions/upload-artifact@v4
+        with: {name: '${{ matrix.system }}', path: dist/*.dmg, retention-days: 7, compression-level: 0}
+  windows:
+    if: inputs.systems != 'macos'
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the sources, which are uploaded as archives
+        shell: bash
+        run: |
+          tar xf source.tar.xz
+          cat app.apk.* > openlp/core/api/pages/openlp-presenter.apk
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python -m pip install ".[bundle,ocr,speech,ndi,screen-sharing,translation]"
+      - run: choco install innosetup --no-progress -y
+      - run: python scripts/bundle_app.py --no-archive
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: dist/*-Setup.exe, retention-days: 7, compression-level: 0}
